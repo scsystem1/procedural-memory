@@ -1,0 +1,6 @@
+browsergym-webarena==0.14.3
+browsergym-core==0.14.3
+libwebarena==0.0.4
+playwright==1.44.0
+gymnasium==1.4.0
+nltk==3.10.4

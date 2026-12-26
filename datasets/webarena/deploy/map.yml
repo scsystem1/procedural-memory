@@ -1,0 +1,27 @@
+services:
+  db:
+    image: openstreetmap-website-db
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_DB: openstreetmap
+    volumes:
+      - db-data:/var/lib/postgresql/data
+  web:
+    image: openstreetmap-website-web
+    environment:
+      PIDFILE: /tmp/pids/server.pid
+    volumes:
+      - "${MAP_DIR:?set MAP_DIR}:/app"
+      - /app/node_modules/
+      - web-tmp:/app/tmp
+      - web-storage:/app/storage
+    tmpfs:
+      - /tmp/pids/
+    ports:
+      - "${SITE_IP:?set SITE_IP}:443:3000"
+    command: bundle exec rails s -p 3000 -b 0.0.0.0
+    depends_on: [db]
+volumes:
+  web-tmp:
+  web-storage:
+  db-data:

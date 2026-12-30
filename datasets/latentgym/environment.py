@@ -9,7 +9,7 @@ import re
 SEEDS = json.loads(Path(__file__).with_name("tasks.json").read_text())
 RULES = {"secretary": ("threshold_06", "threshold_08"), "bandits": ("hot_hand", "cold_hand")}
 BUTTONS = ("red", "blue", "green", "yellow", "purple")
-ROUNDS = 4
+ROUNDS = 5
 TURNS = 6
 DRAWS = 10
 STREAM_LENGTH = 10
@@ -19,19 +19,11 @@ STREAM_LENGTH = 10
 class Task:
     seed: int
     rule: str
-    probe: str = ""
-
-
-def _task(group, rule, index, seed):
-    # The last two secretary cases are matched probes, excluded from natural scores.
-    probe = {8: "switch", 9: "stay"}.get(index, "") if group == "secretary" else ""
-    return Task(seed, rule, probe)
 
 
 # Each row expands into two separate streams. Same random seeds, opposite rules.
 TASKS = {
-    group: tuple(_task(group, rule, i, seed) for row in rows
-                 for rule in RULES[group] for i, seed in enumerate(row))
+    group: tuple(Task(seed, rule) for row in rows for rule in RULES[group] for seed in row)
     for group, rows in SEEDS.items()
 }
 
@@ -40,15 +32,7 @@ def _draws(task):
     rng = random.Random(task.seed)
     cutoff = 0.6 if task.rule == "threshold_06" else 0.8
     values = [rng.uniform(0.1, cutoff - 0.05) for _ in range(DRAWS)]
-    if task.probe:
-        # Same revealed first score in both worlds. Sample the rest conditionally.
-        switch = task.probe == "switch"
-        values[0] = rng.uniform(0.62, 0.73) if switch else rng.uniform(0.35, 0.53)
-        if switch and cutoff == 0.6:
-            return values
-        winner = rng.randrange(1, DRAWS)
-    else:
-        winner = rng.randrange(DRAWS)
+    winner = rng.randrange(DRAWS)
     values[winner] = rng.uniform(cutoff, cutoff + 0.15)
     return values
 
@@ -71,7 +55,7 @@ def _probabilities(task):
 
 
 class LatentGymEnv:
-    """One reset creates one list or a fresh four-round bandit task."""
+    """One reset creates one list or a fresh five-round bandit task."""
 
     def __init__(self, task_group, max_steps=None):
         if task_group not in TASKS:
@@ -103,11 +87,11 @@ class LatentGymEnv:
         self._rounds = _probabilities(task)
         self._start_round()
         return (
-            "Four rounds. Each starts with five buttons: red, blue, green, yellow, purple. "
-            "Each button has a fixed chance of a 1 within a round. Probe with [red] or "
+            f"{ROUNDS} rounds. Each starts with five buttons: red, blue, green, yellow, purple. "
+            "Each button has a fixed chance of a 1 within a round. Sample with [red] or "
             "commit with [select red], replacing red with any button. Select the highest "
-            "chance for 1 - 0.015 per turn used, else 0. Probe outcomes add no points. "
-            "Turn 6 commits automatically. The first best button is random. How it changes "
+            "chance for 1 - 0.015 per turn used, else 0. Samples add no points. "
+            f"Turn {TURNS} commits automatically. The first best button is random. How it changes "
             "across rounds may follow the same pattern as in past games.\nRound 1, turn 1."
         )
 
@@ -126,7 +110,7 @@ class LatentGymEnv:
 
     def _start_round(self):
         self._turn = 0
-        # Couple each arm's nth outcome across clients regardless of probe order.
+        # Couple each arm's nth outcome across clients regardless of sampling order.
         self._rng = {b: random.Random(f"{self._seed}/{len(self._scores)}/{b}") for b in BUTTONS}
 
     def _bandits(self, action):

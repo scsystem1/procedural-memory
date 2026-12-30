@@ -60,9 +60,11 @@ def _batch(stream, indices, new_agent, options):
         env.close()
 
 
-def collect_support(stream, new_agent, **options):
-    """Collect a common prefix once, using a fresh collector on each instance."""
-    return Prefix(stream, _batch(stream, stream.build, new_agent, options))
+def collect_support(stream, new_agent, *, count, **options):
+    """Optional separate comparison. Only the experimenter chooses the prefix length."""
+    if type(count) is not int or not 0 < count < stream.size:
+        raise ValueError("Leave at least one task for collection and one for evaluation.")
+    return Prefix(stream, _batch(stream, stream.online[:count], new_agent, options))
 
 
 def _history(records, history_size):
@@ -75,15 +77,17 @@ def _history(records, history_size):
 
 
 def run_frozen(stream, prefix, prepare, *, history_size=None, **options):
-    """Fit once to a shared prefix. Test instances and probes never update it."""
-    if prefix.stream != stream or tuple(r.index for r in prefix.records) != tuple(stream.build):
+    """Fit once to an explicitly collected prefix, then play the rest independently."""
+    count = len(prefix.records)
+    if (prefix.stream != stream or not 0 < count < stream.size
+            or tuple(r.index for r in prefix.records) != tuple(stream.online[:count])):
         raise ValueError("Expected the complete ordered prefix for this stream.")
     new_agent = prepare(_history(prefix.records, history_size))
-    return _batch(stream, range(stream.test.start, stream.diagnostic.stop), new_agent, options)
+    return _batch(stream, stream.online[count:], new_agent, options)
 
 
 def run_online(stream, prepare, *, history_size=None, **options):
-    """Refit to earlier public trajectories before each task. No test-code or probe updates."""
+    """Score every task once, preparing from completed public trajectories only."""
     records = []
     env = stream.open(**options)
     try:

@@ -3,7 +3,7 @@ import random
 import unittest
 
 from pm_latentgym import LatentGymEnv
-from pm_latentgym.environment import TASKS, _probabilities
+from pm_latentgym.environment import TASKS, _draws, _probabilities
 
 
 class TestLatentGym(unittest.TestCase):
@@ -14,6 +14,7 @@ class TestLatentGym(unittest.TestCase):
         self.addCleanup(self.bandits.close)
 
     def test_streams(self):
+        seeds = random.Random(842617).sample(range(100000, 1000000), 200)
         for group, rules in [("secretary", ("threshold_06", "threshold_08")),
                              ("bandits", ("hot_hand", "cold_hand"))]:
             tasks = TASKS[group]
@@ -22,25 +23,22 @@ class TestLatentGym(unittest.TestCase):
             for start in range(0, 200, 20):
                 a, b = tasks[start:start+10], tasks[start+10:start+20]
                 self.assertEqual([t.seed for t in a], [t.seed for t in b])
-                self.assertEqual([t.probe for t in a], [t.probe for t in b])
-                self.assertEqual([t.probe for t in a[:8]], [""] * 8)
+                offset = (0 if group == "secretary" else 100) + start // 2
+                self.assertEqual([t.seed for t in a], seeds[offset:offset+10])
                 for stream, rule in zip((a, b), rules):
                     self.assertEqual({t.rule for t in stream}, {rule})
-                    expected = ["switch", "stay"] if group == "secretary" else ["", ""]
-                    self.assertEqual([t.probe for t in stream[8:]], expected)
 
-    def test_secretary_probes(self):
-        env = self.secretary
-        for start in range(0, 200, 20):
-            for i in (start + 8, start + 9):
-                prompt = env.reset(i)
-                self.assertEqual(prompt, env.reset(i + 10))
-                for index in (i, i + 10):
-                    env.reset(index)
-                    obs, reward, done, info = env.step("[accept]")
-                    win = index == start + 8
-                    self.assertEqual((reward, done, info["success"]), (float(win), True, win))
-                    self.assertEqual(obs, "Picked the maximum." if win else "Missed the maximum.")
+    def test_secretary_distribution(self):
+        # The upstream seed determines all ten offers and the natural winner position.
+        for task in self.secretary.tasks:
+            cutoff = 0.6 if task.rule == "threshold_06" else 0.8
+            rng = random.Random(task.seed)
+            expected = [rng.uniform(0.1, cutoff - 0.05) for _ in range(10)]
+            winner = rng.randrange(10)
+            expected[winner] = rng.uniform(cutoff, cutoff + 0.15)
+            self.assertEqual(_draws(task), expected)
+        self.secretary.reset(8)
+        self.assertEqual(self.secretary.step("[accept]")[:3], ("Missed the maximum.", 0, True))
 
     def test_secretary_offers(self):
         env = self.secretary
@@ -59,6 +57,7 @@ class TestLatentGym(unittest.TestCase):
                     break
                 self.assertEqual((reward, info["episode_scores"]), (0, ()))
             self.assertEqual((reward, done, info["episode_steps"]), (1, True, (n,)))
+            self.assertEqual(obs, "Picked the maximum.")
         env.reset(6)
         self.assertIn("Invalid", env.step("accept")[0])
         for _ in range(9):
@@ -68,10 +67,12 @@ class TestLatentGym(unittest.TestCase):
     def test_bandit_pairs(self):
         env = self.bandits
         prompt = env.reset(0)
+        self.assertIn("5 rounds", prompt)
         for i, task in enumerate(env.tasks):
             self.assertEqual(env.reset(i), prompt)
+            probs = _probabilities(task)
+            self.assertEqual(len(probs), 5)
             if task.rule == "cold_hand":
-                probs = _probabilities(task)
                 self.assertEqual(probs[0], _probabilities(env.tasks[i - 10])[0])
                 best = [max(p, key=p.get) for p in probs]
                 self.assertTrue(all(a != b for a, b in zip(best, best[1:])))
@@ -80,45 +81,47 @@ class TestLatentGym(unittest.TestCase):
         env = self.bandits
         state = random.getstate()
 
-        def probes(index, arms):
+        def samples(index, arms):
             env.reset(index)
             return [env.step(f"[{arm}]")[0].split(".")[0] for arm in arms]
 
-        # The nth draw of a given arm is invariant to intervening probes and resets.
+        # The nth draw of a given arm is invariant to intervening samples and resets.
         for i in range(10):
-            a = probes(i, ["green", "red", "green"])
-            b = probes(i + 10, ["red", "green", "green"])
+            a = samples(i, ["green", "red", "green"])
+            b = samples(i + 10, ["red", "green", "green"])
             self.assertEqual(a, [b[1], b[0], b[2]])
-            self.assertEqual(a, probes(i, ["green", "red", "green"]))
+            self.assertEqual(a, samples(i, ["green", "red", "green"]))
         self.assertEqual(random.getstate(), state)
 
     def test_bandit_scoring(self):
         env = self.bandits
         env.reset(10)
-        actions = ["[red]", "[select purple]", "[select green]", "[select red]", "[select blue]"]
+        actions = ["[red]", "[select purple]", "[select green]", "[select red]",
+                   "[select blue]", "[select red]"]
         results = [env.step(action) for action in actions]
         self.assertEqual(results[0][0], "red returned 0. Round 1, turn 2.")
         self.assertEqual(results[1][0], "Round 1: purple correct, score 0.970. Round 2, turn 1.")
         self.assertTrue(all(r == 0 and not d for _, r, d, _ in results[:-1]))
         obs, reward, done, info = results[-1]
-        self.assertEqual(obs, "Round 4: blue wrong, score 0.000.")
-        self.assertAlmostEqual(reward, (0.97 + 0.985 * 2) / 4)
+        self.assertEqual(obs, "Round 5: red wrong, score 0.000.")
+        self.assertAlmostEqual(reward, (0.97 + 0.985 * 2) / 5)
         self.assertTrue(done)
         with self.assertRaises(RuntimeError):
             env.step("[red]")
         for _, _, _, step_info in results:
             self.assertEqual(set(step_info), set(info))
         self.assertEqual(info, {
-            "success": True, "steps": 5, "truncated": False,
-            "episode_scores": (0.97, 0.985, 0.985, 0),
-            "episode_success": (True, True, True, False), "episode_steps": (2, 1, 1, 1),
+            "success": True, "steps": 6, "truncated": False,
+            "episode_scores": (0.97, 0.985, 0.985, 0, 0),
+            "episode_success": (True, True, True, False, False), "episode_steps": (2, 1, 1, 1, 1),
         })
         env.reset(0)
-        for _ in range(4):
+        for _ in range(5):
             for _ in range(5):
                 self.assertIn("Invalid", env.step("[select orange]")[0])
             _, reward, done, info = env.step("[purple]")
-        self.assertEqual((done, info["steps"], info["truncated"]), (True, 24, False))
+        self.assertEqual((done, info["steps"], info["truncated"]), (True, 30, False))
+        self.assertEqual(info["episode_steps"], (6,) * 5)
         self.assertAlmostEqual(reward, 0.91)
 
     def test_limits(self):

@@ -1,6 +1,6 @@
 # Procedural Memory
 
-The main profile contains 920 tasks in 45 independent streams. The repository
+The main profile contains 900 tasks in 45 independent online streams. The repository
 provides environments, fixed task orders and a [comparison protocol](evaluation/README.md).
 The agent owns its memory.
 
@@ -8,12 +8,13 @@ The agent owns its memory.
 | --- | --- | ---: | ---: |
 | [ALFWorld](https://github.com/alfworld/alfworld/releases/tag/0.4.2) | `clean_and_place`, `pick_two_and_place` | 200 | 50 |
 | [WebArena](https://github.com/web-arena-x/webarena) via [BrowserGym](https://github.com/ServiceNow/BrowserGym/tree/v0.14.3/browsergym/webarena) | `map`, `shopping` | 200 | 30 |
-| [LatentGym](datasets/latentgym/README.md) | `secretary`, `bandits` | 400 | 10 or 4 × 6 |
-| [ORBIT / GEM](datasets/orbit/README.md) | `mastermind` | 120 | 3 × 3 |
+| [LatentGym](datasets/latentgym/README.md) | `secretary`, `bandits` | 400 | 10 or 5 × 6 |
+| [Mastermind · AB(3,6)](datasets/orbit/README.md) | `mastermind` | 100 | 5 |
 
-The original manifests and ordering are unchanged. The `legacy` profile runs all
-600 ALFWorld and 400 WebArena tasks. The `full` profile adds the new datasets to
-those 1,000 tasks. All profiles use custom evaluation schedules.
+Score every task once, starting from empty memory in each stream. Prior experience
+can come only from earlier tasks in that stream. The `legacy` profile runs all
+600 ALFWorld and 400 WebArena tasks in their original order. The `full` profile
+adds LatentGym and Mastermind for a total of 1,500 tasks.
 
 ## Quick start
 
@@ -33,8 +34,8 @@ uv pip install --python .venv-eval/bin/python -e .
 ```
 
 These commands run without a model, browser or site deployment. The [evaluation
-guide](evaluation/README.md) shows how to reuse identical history for direct
-play, raw ICL, a text memory and a neural memory. Use the provided stream
+guide](evaluation/README.md) shows how to run direct play, raw ICL, a text
+memory and a neural memory on the same task order. Use the provided stream
 boundaries to avoid carrying experience between paired LatentGym worlds.
 
 ### ALFWorld

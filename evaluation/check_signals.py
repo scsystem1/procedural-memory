@@ -2,7 +2,7 @@
 import re
 from statistics import mean
 
-from . import collect_support, run_frozen, score_stream, streams
+from . import run_online, score_stream, streams
 
 
 def threshold(value):
@@ -13,9 +13,12 @@ def threshold(value):
 
 
 def fit_threshold(history):
-    # The collector sees all ten offers by always continuing.
-    peak = max(float(o.split()[-1].rstrip(".")) for t in history for o in t.observations[:-1])
-    return lambda: threshold(0.8 if peak >= 0.8 else 0.6)
+    # Start at the low threshold. A miss above it rules that world out.
+    for trace in history:
+        offer = float(trace.observations[-2].split()[-1].rstrip("."))
+        if offer >= 0.8 or (offer >= 0.6 and not trace.success):
+            return lambda: threshold(0.8)
+    return lambda: threshold(0.6)
 
 
 def buttons(mode):
@@ -44,44 +47,40 @@ def buttons(mode):
 
 
 def fit_buttons(history):
-    # The collector always repeats a correct selection on the following round.
+    # Start by repeating a known winner. Use only actual repeat attempts as evidence.
     repeated = []
     for trace in history:
-        outcomes = [" correct," in o for o in trace.observations if ", score " in o]
-        repeated.extend(b for a, b in zip(outcomes, outcomes[1:]) if a)
-    mode = "repeat" if any(repeated) else ("exclude" if repeated else "sample")
+        outcomes = [o.split() for o in trace.observations if ", score " in o]
+        repeated.extend(b[3] == "correct," for a, b in zip(outcomes, outcomes[1:])
+                        if a[3] == "correct," and a[2] == b[2])
+    mode = "exclude" if repeated and not any(repeated) else "repeat"
     return lambda: buttons(mode)
 
 
 def main():
-    print("Scripted controls only. Each row is averaged over held-out tasks.")
-    print("Secretary                 natural  switch-action  stay-action")
-    for label, prepare in [("fixed 0.70", lambda h: lambda: threshold(0.7)),
+    print("Scripted online controls. All ten tasks in every stream count.")
+    print("Secretary                 success")
+    for label, prepare in [("fixed 0.60", lambda h: lambda: threshold(0.6)),
                            ("fit cutoff", fit_threshold)]:
-        natural, switch, stay = [], [], []
+        success = []
         for s in streams():
             if s.group != "secretary":
                 continue
-            prefix = collect_support(s, lambda: threshold(1.0))
-            rows = run_frozen(s, prefix, prepare)
-            metrics = score_stream(s, rows)
-            natural.append(metrics["success"])
-            switch.append(metrics["switch_correct"])
-            stay.append(metrics["stay_correct"])
-        print(f"{label:25} {mean(natural):7.3f} {mean(switch):14.3f} {mean(stay):12.3f}")
-    print("Bandits                   round 1  rounds 2–4")
+            success.append(score_stream(s, run_online(s, prepare))["success"])
+        print(f"{label:25} {mean(success):7.3f}")
+    print("Bandits                   round 1  rounds 2–5    all five")
     for label, prepare in [("sample", lambda h: lambda: buttons("sample")),
                            ("always repeat on win", lambda h: lambda: buttons("repeat")),
                            ("fit repeat/exclude", fit_buttons)]:
-        first, later = [], []
+        first, later, overall = [], [], []
         for s in streams():
             if s.group != "bandits":
                 continue
-            prefix = collect_support(s, lambda: buttons("repeat"))
-            metrics = score_stream(s, run_frozen(s, prefix, prepare))
+            metrics = score_stream(s, run_online(s, prepare))
             first.append(metrics["round_1"])
-            later.append(metrics["rounds_2_to_4"])
-        print(f"{label:25} {mean(first):7.3f} {mean(later):11.3f}")
+            later.append(metrics["rounds_2_to_5"])
+            overall.append(metrics["mean_score"])
+        print(f"{label:25} {mean(first):7.3f} {mean(later):11.3f} {mean(overall):11.3f}")
 
 
 if __name__ == "__main__":

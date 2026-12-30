@@ -1,4 +1,4 @@
-"""Dataset boundaries for online learning and fixed-history comparisons."""
+"""Each stream is one uninterrupted sequence of scored tasks."""
 from dataclasses import dataclass
 from importlib import import_module
 
@@ -19,29 +19,14 @@ class Stream:
     group: str
     start: int
     size: int
-    support: int
-    probes: int = 0
 
     @property
     def name(self):
         return f"{self.benchmark}/{self.group}/{self.start}"
 
     @property
-    def build(self):
-        return range(self.start, self.start + self.support)
-
-    @property
-    def test(self):
-        return range(self.build.stop, self.start + self.size - self.probes)
-
-    @property
-    def diagnostic(self):
-        return range(self.test.stop, self.start + self.size)
-
-    @property
     def online(self):
-        # Keep unseen codes and custom paired probes out of online training.
-        return self.build if self.benchmark == "orbit" else range(self.start, self.test.stop)
+        return range(self.start, self.start + self.size)
 
     def open(self, **options):
         module = import_module("pm_" + self.benchmark)
@@ -57,14 +42,13 @@ def streams(profile="main"):
         ("webarena", WEB, ("map", "shopping")),
     )
     result = [
-        Stream(benchmark, group, 0, len(tasks[group]), 4)
+        Stream(benchmark, group, 0, len(tasks[group]))
         for benchmark, tasks, selected in old
         for group in (selected if profile == "main" else tasks)
     ]
     if profile != "legacy":
         for group, rows in SEEDS.items():
             for i in range(len(rows) * len(RULES[group])):
-                result.append(Stream("latentgym", group, i * STREAM_LENGTH,
-                                     STREAM_LENGTH, 4, 2 if group == "secretary" else 0))
-        result.append(Stream("orbit", "mastermind", 0, len(ORBIT["mastermind"]), 80))
+                result.append(Stream("latentgym", group, i * STREAM_LENGTH, STREAM_LENGTH))
+        result.append(Stream("orbit", "mastermind", 0, len(ORBIT["mastermind"])))
     return tuple(result)

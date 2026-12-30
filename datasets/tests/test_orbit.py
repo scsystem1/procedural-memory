@@ -1,8 +1,8 @@
-"""Offline checks for the fixed ORBIT stream and local scoring protocol."""
+"""Offline checks for a single five-guess Mastermind game per task."""
+from collections import Counter
 import itertools
 import random
 import unittest
-from collections import Counter
 
 from pm_orbit import OrbitEnv
 from pm_orbit.environment import TASKS
@@ -17,71 +17,76 @@ class TestOrbit(unittest.TestCase):
     def test_stream(self):
         codes = ["".join(p) for p in itertools.permutations("123456", 3)]
         random.Random(42).shuffle(codes)
-        self.assertEqual(self.codes, codes)
-        self.assertTrue(set(codes[:80]).isdisjoint(codes[80:]))
-        # Reset prompts must not depend on the target or preceding task.
-        self.assertEqual(len({self.env.reset(i) for i in range(120)}), 1)
+        self.assertEqual(self.codes, codes[:100])
+        self.assertEqual(len(set(self.codes)), 100)
+        openings = {self.env.reset(i) for i in range(100)}
+        self.assertEqual(len(openings), 1)
+        self.assertNotIn("episode", openings.pop().lower())
 
     def test_all_first_guesses(self):
-        # Independent multiset scoring, including submissions with repeated digits.
         for i, code in enumerate(self.codes):
             for guess in itertools.product("123456", repeat=3):
                 self.env.reset(i)
                 obs, reward, done, info = self.env.step("".join(guess))
                 black = sum(a == b for a, b in zip(code, guess))
                 white = sum((Counter(code) & Counter(guess)).values()) - black
-                expected = "Correct." if black == 3 else f"{black} black, {white} white."
-                self.assertTrue(obs.startswith(expected), (code, guess, obs))
+                if len(set(guess)) < 3:
+                    self.assertIn("Invalid guess", obs)
+                    self.assertNotIn("black", obs)
+                else:
+                    expected = "Correct." if black == 3 else f"{black} black, {white} white."
+                    self.assertTrue(obs.startswith(expected), (code, guess, obs))
                 self.assertNotIn(code, obs)
-                self.assertEqual(info["episode_success"], [True] if black == 3 else [])
-                self.assertEqual((reward, done), (0, False))
+                self.assertEqual((reward, done, info["success"]), (float(black == 3), black == 3, black == 3))
 
-    def test_transcript(self):
+    def test_fifth_guess_and_early_success(self):
         self.env.reset(self.codes.index("123"))
-        actions = ["132", "456", "124", "132", "123", "132", "456", "124"]
-        results = [self.env.step(a) for a in actions]
-        self.assertEqual(results[0][0], "1 black, 2 white.\nEpisode 1, guess 2.")
-        self.assertEqual(results[2][0], "No guesses left in this episode.\nEpisode 2, guess 1.")
-        self.assertEqual(results[2][3]["episode_success"], [False])
-        self.assertIn("1 black, 2 white.", results[3][0])
-        self.assertEqual(results[4][3]["episode_success"], [False, True])
-        self.assertTrue(all(r == 0 and not d for _, r, d, _ in results[:-1]))
-        self.assertEqual(results[-1][1:], (1, True, {
-            "steps": 8, "success": True, "truncated": False,
-            "episode_success": [False, True, False],
+        for i, action in enumerate(["132", "456", "124", "152"], 1):
+            obs, reward, done, info = self.env.step(action)
+            self.assertIn("black", obs)
+            self.assertIn(f"Guess {i + 1}.", obs)
+            self.assertEqual((reward, done, info["steps"]), (0, False, i))
+        self.assertEqual(self.env.step("123"), ("Correct.", 1, True, {
+            "steps": 5, "success": True, "truncated": False,
         }))
         with self.assertRaises(RuntimeError):
             self.env.step("123")
+        self.env.reset(self.codes.index("124"))
+        self.assertEqual(self.env.step("124")[1:], (1, True, {
+            "steps": 1, "success": True, "truncated": False,
+        }))
 
     def test_format_and_reset(self):
         self.env.reset(self.codes.index("123"))
         self.assertIn("2 black", self.env.step("1 2 4")[0])
         self.assertIn("Already", self.env.step(r"\boxed{1 2 4}")[0])
+        self.assertIn("Invalid guess", self.env.step("789")[0])
+        self.assertIn("Invalid guess", self.env.step("112")[0])
         self.env.reset(self.codes.index("124"))
         self.assertIn("Correct", self.env.step(r"Try \boxed{123}, then \boxed{1 2 4}")[0])
-        self.assertIn("Invalid guess", self.env.step("789")[0])
-        self.assertIn("Episode 3", self.env.step("no answer")[0])
-        _, reward, done, info = self.env.step("124")
-        self.assertEqual((reward, done, info["steps"]), (1, True, 4))
-        self.assertEqual(info["episode_success"], [True, False, True])
+        self.env.reset(0)
+        obs, reward, done, info = self.env.step("no answer")
+        self.assertEqual((reward, done, info["success"]), (0, True, False))
+        self.assertIn("Invalid format", obs)
 
     def test_limits(self):
-        for index in (-1, 120):
+        for index in (-1, 100, True):
             with self.assertRaises(IndexError):
                 self.env.reset(index)
-        self.env.reset(self.codes.index("123"))
-        for action in ["456", "654", "465"] * 3:
-            _, reward, done, info = self.env.step(action)
-        self.assertEqual((reward, done, info["truncated"]), (0, True, False))
-        self.assertEqual(info["episode_success"], [False] * 3)
+        for limit in (5, 9):
+            env = OrbitEnv("mastermind", max_steps=limit)
+            env.reset(self.codes.index("123"))
+            for action in ["456", "654", "465", "546", "564"]:
+                obs, reward, done, info = env.step(action)
+            self.assertEqual((obs, reward, done, info["truncated"]), ("No guesses left.", 0, True, False))
+            with self.assertRaises(RuntimeError):
+                env.step("123")
+            env.close()
         env = OrbitEnv("mastermind", max_steps=1)
         env.reset(self.codes.index("123"))
         _, reward, done, info = env.step("456")
         self.assertEqual((reward, done, info["truncated"]), (0, True, True))
-        self.assertEqual(info["episode_success"], [])
         env.close()
-        with self.assertRaises(RuntimeError):
-            env.step("123")
 
 
 if __name__ == "__main__":

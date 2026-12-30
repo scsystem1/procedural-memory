@@ -1,5 +1,6 @@
 """Offline protocol checks, including the actual new environments."""
 from dataclasses import replace
+import random
 import unittest
 from unittest.mock import patch
 
@@ -17,14 +18,14 @@ def fresh():
 
 class TestEvaluation(unittest.TestCase):
     def test_profiles(self):
-        for name, count, total in [("main", 45, 920), ("legacy", 10, 1000), ("full", 51, 1520)]:
+        for name, count, total in [("main", 45, 900), ("legacy", 10, 1000), ("full", 51, 1500)]:
             catalog = streams(name)
             self.assertEqual(len(catalog), count)
             self.assertEqual(len({s.name for s in catalog}), count)
             self.assertEqual(sum(s.size for s in catalog), total)
             covered = {}
             for s in catalog:
-                indices = [*s.build, *s.test, *s.diagnostic]
+                indices = list(s.online)
                 self.assertEqual(indices, list(range(s.start, s.start+s.size)))
                 covered.setdefault((s.benchmark, s.group), []).extend(indices)
             for (bench, group), indices in covered.items():
@@ -32,7 +33,7 @@ class TestEvaluation(unittest.TestCase):
                     self.assertEqual(len((ALF if bench == "alfworld" else WEB)[group]), 100)
                     size = 100
                 else:
-                    size = 200 if bench == "latentgym" else 120
+                    size = 200 if bench == "latentgym" else 100
                 self.assertEqual(indices, list(range(size)))
         self.assertEqual([s.group for s in streams()[:4]],
                          ["clean_and_place", "pick_two_and_place", "map", "shopping"])
@@ -54,68 +55,82 @@ class TestEvaluation(unittest.TestCase):
         for s in (a, b):
             online = run_online(s, prepare)
             self.assertEqual([r.index for r in online], list(s.online))
-        self.assertEqual(observed, list(range(8)) * 2)
-        prefix = collect_support(a, fresh)
+        self.assertEqual(observed, list(range(10)) * 2)
+        prefix = collect_support(a, fresh, count=3)
         observed.clear()
         for _ in range(2):
             records = run_frozen(a, prefix, prepare)
-            self.assertEqual([r.index for r in records], [4, 5, 6, 7, 8, 9])
-        self.assertEqual(observed, [4, 4])
+            self.assertEqual([r.index for r in records], list(range(3, 10)))
+        self.assertEqual(observed, [3, 3])
         observed.clear()
         run_frozen(a, prefix, prepare, history_size=0)
         run_frozen(a, prefix, prepare, history_size=2)
         run_online(a, prepare, history_size=1)
-        self.assertEqual(observed, [0, 2, 0] + [1] * 7)
+        self.assertEqual(observed, [0, 2, 0] + [1] * 9)
         with self.assertRaises(ValueError):
             run_frozen(a, prefix, prepare, history_size=-1)
         for bad in [replace(prefix, stream=b), replace(prefix, records=prefix.records[::-1]),
-                    replace(prefix, records=prefix.records[:-1])]:
+                    replace(prefix, records=prefix.records[1:])]:
             with self.assertRaises(ValueError):
                 run_frozen(a, bad, prepare)
 
+        for n in (0, 10, -1, True):
+            with self.assertRaises(ValueError):
+                collect_support(a, fresh, count=n)
+        self.assertEqual(score_stream(a, records, mode="frozen")["tasks"], 7)
+
     def test_new_task_each_reset_only(self):
-        for group, action, build, test, episodes in [
-            ("mastermind", "123", 80, 40, 3), ("bandits", "[select red]", 4, 6, 4)
-        ]:
+        for group, action, count in [("mastermind", "123", 100), ("bandits", "[select red]", 10)]:
             s = next(x for x in streams() if x.group == group)
             calls = []
 
-            def factory():
-                calls.append([])
-                return lambda obs: calls[-1].append(obs) or action
-
-            prefix = collect_support(s, factory)
-
             def prepare(history):
-                self.assertEqual(len(history), build)
-                self.assertEqual(len(calls), build)
+                self.assertEqual(len(history), len(calls))
+                def factory():
+                    calls.append([])
+                    return lambda obs: calls[-1].append(obs) or action
                 return factory
 
-            results = run_frozen(s, prefix, prepare)
-            self.assertEqual(len(results), test)
-            self.assertEqual(len(calls), build+test)
-            self.assertTrue(all(len(x.episode_success) == episodes for x in results))
-            self.assertTrue(all(len(t) >= episodes for t in calls))
+            rows = run_online(s, prepare)
+            self.assertEqual(len(rows), count)
+            self.assertEqual(len(calls), count)
+            self.assertEqual([r.index for r in rows], list(s.online))
+            metrics = score_stream(s, rows)
+            self.assertEqual(metrics["tasks"], count)
             if group == "mastermind":
-                self.assertEqual(list(s.online), list(range(80)))
+                self.assertEqual(metrics["success"], 1/100)
+                self.assertEqual(sorted(map(len, calls)), [1] + [5] * 99)
+                self.assertTrue(all(not r.episode_success for r in rows))
+            else:
+                self.assertTrue(all(len(c) == 5 for c in calls))
+                self.assertTrue(all(len(r.episode_scores) == 5 for r in rows))
+                self.assertAlmostEqual(metrics["mean_score"], sum(r.trace.reward for r in rows)/count)
+                self.assertAlmostEqual(metrics["mean_score"],
+                                       (metrics["round_1"] + 4 * metrics["rounds_2_to_5"])/5)
 
     def test_code_relabeling_preserves_all_feedback(self):
         s = streams()[-1]
 
         def factory():
-            guesses = iter(["123", "456", r"\boxed{1 1 3}"] * 3)
+            guesses = iter(["123", "456", r"\boxed{1 2 4}", "264", "165"])
             return lambda obs: next(guesses)
 
-        traces = tuple(x.trace for x in collect_support(s, factory).records)
+        traces = tuple(x.trace for x in run_online(s, lambda h: factory, history_size=0))
         changed = relabel_mastermind(traces, seed=42)
         self.assertNotEqual(traces, changed)
         self.assertEqual(changed[-4:], relabel_mastermind(traces[-4:], seed=42))
         env = s.open()
         self.addCleanup(env.close)
+        # Renamed targets can fall outside the 100 sampled codes.
+        rng = random.Random(42)
+        digits = "123456"
+        codes = []
+        for target in reversed(env.tasks):
+            table = str.maketrans(digits, "".join(rng.sample(digits, len(digits))))
+            codes.append(target.translate(table))
+        env.tasks = codes[::-1]
         for i, trace in enumerate(changed):
-            mapping = str.maketrans("123456", "".join(trace.actions[:2]))
-            target = env.tasks[i].translate(mapping)
-            obs = [env.reset(env.tasks.index(target))]
+            obs = [env.reset(i)]
             for action in trace.actions:
                 feedback, reward, done, info = env.step(action)
                 obs.append(feedback)
@@ -125,31 +140,20 @@ class TestEvaluation(unittest.TestCase):
         with self.assertRaises(ValueError):
             relabel_mastermind([replace(traces[0], actions=("try 123",))], seed=42)
 
-    def test_probe_separation_and_missing_episodes(self):
+    def test_scoring_whole_stream(self):
         for s in streams()[4:6]:
-            rows = run_frozen(s, collect_support(s, fresh), lambda h: fresh)
+            rows = run_online(s, lambda h: fresh)
             m = score_stream(s, rows)
-            self.assertEqual(m["tasks"], 4)
-            self.assertEqual(m["switch_correct"], s.start == 10)
-            self.assertTrue(m["stay_correct"])
-            self.assertEqual(m["success"], sum(r.trace.success for r in rows[:4])/4)
+            self.assertEqual(m["tasks"], 10)
+            self.assertEqual(m["success"], sum(r.trace.success for r in rows)/10)
             with self.assertRaises(ValueError):
                 score_stream(s, rows[:-1])
-            online = run_online(s, lambda h: fresh)
-            score = score_stream(s, online, mode="online")
-            self.assertEqual(score["tasks"], 8)
-            self.assertNotIn("switch_correct", score)
-
-        for group, action in [("mastermind", "123"), ("bandits", "[select red]")]:
-            s = next(x for x in streams() if x.group == group)
-            rows = run_online(s, lambda h: lambda: lambda obs: action, max_steps=1)
-            score = score_stream(s, rows, mode="online")
-            self.assertEqual(score["truncated"], len(s.online))
-            if group == "mastermind":
-                self.assertEqual(score["episode_3"], 0)
-                self.assertEqual(score["episode_1"], score["any_episode"])
-            else:
-                self.assertEqual(score["rounds_2_to_4"], 0)
+        s = next(x for x in streams() if x.group == "bandits")
+        rows = run_online(s, lambda h: lambda: lambda obs: "[select red]", max_steps=1)
+        score = score_stream(s, rows)
+        self.assertEqual(score["truncated"], 10)
+        self.assertEqual(score["rounds_2_to_5"], 0)
+        self.assertAlmostEqual(score["mean_score"], score["round_1"]/5)
 
     def test_mutable_observations_and_cleanup(self):
         class Browser:
@@ -173,7 +177,7 @@ class TestEvaluation(unittest.TestCase):
         s = streams()[2]
         env = Browser()
         with patch.object(Stream, "open", return_value=env):
-            prefix = collect_support(s, fresh)
+            prefix = collect_support(s, fresh, count=2)
             r = run_frozen(s, prefix, mutate)[0]
             self.assertEqual(prefix.records[0].trace.observations[0]["tabs"], ["initial"])
             self.assertEqual(r.trace.observations[0]["tabs"], ["initial"])

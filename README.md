@@ -1,16 +1,41 @@
 # Procedural Memory
 
-Ten independent streams of 100 tasks for measuring how an agent uses prior experience.
-The repository provides environments and fixed task orders. The agent owns its memory.
+The main profile contains 920 tasks in 45 independent streams. The repository
+provides environments, fixed task orders and a [comparison protocol](evaluation/README.md).
+The agent owns its memory.
 
 | Benchmark | Groups | Tasks | Action limit |
 | --- | --- | ---: | ---: |
-| [ALFWorld](https://github.com/alfworld/alfworld/releases/tag/0.4.2) | `pick_and_place`, `pick_two_and_place`, `clean_and_place`, `heat_and_place`, `cool_and_place`, `examine_in_light` | 600 | 50 |
-| [WebArena](https://github.com/web-arena-x/webarena) via [BrowserGym](https://github.com/ServiceNow/BrowserGym/tree/v0.14.3/browsergym/webarena) | `map`, `shopping`, `gitlab`, `shopping_admin` | 400 | 30 |
+| [ALFWorld](https://github.com/alfworld/alfworld/releases/tag/0.4.2) | `clean_and_place`, `pick_two_and_place` | 200 | 50 |
+| [WebArena](https://github.com/web-arena-x/webarena) via [BrowserGym](https://github.com/ServiceNow/BrowserGym/tree/v0.14.3/browsergym/webarena) | `map`, `shopping` | 200 | 30 |
+| [LatentGym](datasets/latentgym/README.md) | `secretary`, `bandits` | 400 | 10 or 4 × 6 |
+| [ORBIT / GEM](datasets/orbit/README.md) | `mastermind` | 120 | 3 × 3 |
+
+The original manifests and ordering are unchanged. The `legacy` profile runs all
+600 ALFWorld and 400 WebArena tasks. The `full` profile adds the new datasets to
+those 1,000 tasks. All profiles use custom evaluation schedules.
 
 ## Quick start
 
 Run from the repository root with Python 3.11 and [uv](https://docs.astral.sh/uv/). Use separate environments to keep the clients independent. TextWorld may need a C++ toolchain and CMake.
+
+### Offline evaluation, LatentGym and Mastermind
+
+```bash
+uv venv --python 3.11 .venv-eval
+uv pip install --python .venv-eval/bin/python -e .
+.venv-eval/bin/python -m pm_eval
+.venv-eval/bin/python -m pm_eval --profile full
+.venv-eval/bin/python -m pm_eval.check_signals
+.venv-eval/bin/python datasets/tests/test_evaluation.py
+.venv-eval/bin/python datasets/tests/test_latentgym.py
+.venv-eval/bin/python datasets/tests/test_orbit.py
+```
+
+These commands run without a model, browser or site deployment. The [evaluation
+guide](evaluation/README.md) shows how to reuse identical history for direct
+play, raw ICL, a text memory and a neural memory. Use the provided stream
+boundaries to avoid carrying experience between paired LatentGym worlds.
 
 ### ALFWorld
 
@@ -76,7 +101,7 @@ source .env
 
 **Isolation.** The online check resets GitLab once. Each GitLab episode runs `PM_GITLAB_RESET_CMD` before opening the browser, including reads following writes. This can take several minutes. The command must restore the dedicated instance and wait until ready. Run `bash datasets/webarena/deploy/sites.sh reset` on the host to recreate all four fixtures between conditions. This discards benchmark changes. Use one worker per instance and a separate process per agent.
 
-## Evaluation protocol
+## Original ALFWorld and WebArena online protocol
 
 - Treat each [ALFWorld](datasets/alfworld/tasks.json) or [WebArena](datasets/webarena/tasks.json) group as a fixed stream. Start with empty memory. Reset the environment for every task, score the first attempt and retain experience only within the stream.
 - Replay the same order with memory cleared after each task. Keep model, tools, limits and grading settings fixed. Report cumulative success through task *k* and compare action counts on tasks solved in both conditions.

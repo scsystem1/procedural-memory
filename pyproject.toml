@@ -4,13 +4,20 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "procedural-memory-benchmarks"
-version = "0.1.0"
+version = "0.2.0"
 requires-python = ">=3.11"
-description = "Fixed online procedural memory evaluation streams for ALFWorld and WebArena"
+description = "Online and frozen-history procedural memory evaluation streams"
 
 [tool.setuptools]
-packages = ["pm_alfworld", "pm_webarena"]
-package-dir = {pm_alfworld = "datasets/alfworld", pm_webarena = "datasets/webarena"}
+packages = ["pm_alfworld", "pm_webarena", "pm_latentgym", "pm_orbit", "pm_eval"]
+
+[tool.setuptools.package-dir]
+pm_alfworld = "datasets/alfworld"
+pm_webarena = "datasets/webarena"
+pm_latentgym = "datasets/latentgym"
+pm_orbit = "datasets/orbit"
+pm_eval = "evaluation"
 
 [tool.setuptools.package-data]
 "*" = ["tasks.json"]
+pm_latentgym = ["LICENSE"]
